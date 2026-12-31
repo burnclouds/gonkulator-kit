@@ -1,3 +1,5 @@
+> **Historical (2026-12-28), kept for the record.** It lists modules that were never built (`csv.js`, `dedup.js`, `history-index.js`, `ui/`, `sync-drive.js`). The kit as it is: `docs/manifest-contract.md` and `docs/handoff.md`.
+
 # Gonkulator Kit — Handoff, Plan Review & Pre-Implementation Recommendations
 
 **Date:** 2026-12-28  

@@ -1,0 +1,110 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kit IndexedDB checks</title>
+<!-- The real IndexedDB backend, which Node cannot run. Modules do not load from file://, so serve the kit folder:
+     python3 -m http.server 8000 --bind 127.0.0.1    then open http://127.0.0.1:8000/tests/browser.html
+     It uses its own database, with invented data, and deletes it at the end. -->
+<h1>Kit IndexedDB checks</h1>
+<pre id="out">running…</pre>
+<script type="module">
+import { openStore, indexedDBBackend, databaseName } from '../kit/core/store.js';
+import { KIT_VERSION } from '../kit/core/records.js';
+import { manifest, data, rec, NOW } from './fixtures.js';
+
+const lines = [];
+const out = document.getElementById('out');
+const check = (label, held) => {
+  lines.push(`${held ? 'ok  ' : 'FAIL'} ${label}`);
+  out.textContent = lines.join('\n');
+};
+
+const app = 'kit-browser-test';
+const folder = `/run-${Date.now()}/`;
+const backend = indexedDBBackend({ app, folder });
+const store = openStore({ manifest, backend, now: () => NOW });
+const file = (fileId, items) => JSON.stringify(data({ fileId, items }));
+
+// Everything the database holds.
+const dump = () => new Promise((resolve, reject) => {
+  const request = indexedDB.open(databaseName(app, folder), 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('kv');
+  request.onerror = () => reject(request.error);
+  request.onsuccess = () => {
+    const db = request.result;
+    const kv = db.transaction('kv').objectStore('kv');
+    const keys = kv.getAllKeys();
+    const values = kv.getAll();
+    values.onsuccess = () => {
+      db.close();
+      resolve(Object.fromEntries(keys.result.map((key, i) => [key, values.result[i]])));
+    };
+  };
+});
+
+try {
+  // A real file handle, from the origin's private file system.
+  const root = await navigator.storage.getDirectory();
+  const first = await root.getFileHandle('first.json', { create: true });
+  const second = await root.getFileHandle('second.json', { create: true });
+
+  await store.create(data({ items: [rec('i1', 5)] }));
+  await store.setDevice('target', { handle: first });
+  await store.setLastSaved('file:a', (await store.exportText()).text);
+  const before = await dump();
+
+  const next = file('file-2', [rec('n1', 5)]);
+  const lastSaved = [{ destination: 'file:a', text: next }];
+  let review = await store.previewReplace(next);
+  let done = await store.replace(review, { backup: before.data, device: { target: { handle: second } }, lastSaved });
+  check('replace keeping undo', done.ok && (await store.getDevice('target')).handle.name === 'second.json');
+  done = await store.undo();
+  const back = await dump();
+  check('undo of a replace puts back the data and baseline', done.ok && back.data === before.data
+    && Object.keys(back).sort().join() === Object.keys(before).sort().join());
+  check('undo of a replace puts back a real file handle', await back['device:target'].handle.isSameEntry(first));
+
+  review = await store.previewReplace(next);
+  done = await store.replace(review, {
+    backup: before.data, discard: true, device: { target: { handle: second } }, lastSaved,
+  });
+  const kept = Object.keys(await dump()).sort().join();
+  check('replace with discard leaves only the new values', done.ok
+    && kept === 'data,device:target,lastSaved:["file:a","file-2"]');
+  check('nothing to undo after discard', (await store.undoInfo()).code === 'nothing-to-undo');
+
+  await store.deleteDatabase({ backup: (await store.exportText()).text });
+  review = await store.previewMerge(next);
+  done = await store.applyMerge(review, { device: { list: 1 }, lastSaved, label: 'Opened' });
+  check('adopt on an empty store, with device values and label', done.written
+    && (await store.undoInfo()).label === 'Opened' && await store.getDevice('list') === 1);
+  done = await store.undo();
+  check('undo to empty clears everything', done.ok && Object.keys(await dump()).length === 0
+    && (await store.load()).state === 'empty');
+
+  let read;
+  const result = await backend.transact([], got => { read = got; return { result: 'called' }; });
+  check('transact with no keys calls work', result === 'called' && Object.keys(read).length === 0);
+  await backend.transact([], () => ({ writes: { probe: 1 } }));
+  check('transact with no keys can write', await backend.get('probe') === 1);
+
+  const held = JSON.stringify(await dump());
+  const failure = new Error('stop');
+  const thrown = await backend.transact(['probe'], () => { throw failure; }).catch(error => error);
+  check('a throwing work rejects with its own error', thrown === failure);
+  const unstorable = await backend.transact(['probe'], () => ({
+    clear: true, writes: { probe: 2, bad: () => 1 },
+  })).then(() => false, () => true);
+  check('an aborted write leaves everything as it was', unstorable && JSON.stringify(await dump()) === held);
+  const spare = await backend.transact([], () => { throw failure; }).catch(error => error);
+  check('a throwing work with no keys rejects too', spare === failure && JSON.stringify(await dump()) === held);
+
+  indexedDB.deleteDatabase(databaseName(app, folder));
+  await root.removeEntry('first.json');
+  await root.removeEntry('second.json');
+} catch (error) {
+  check(`stopped: ${error.name}: ${error.message}`, false);
+}
+const failed = lines.filter(line => line.startsWith('FAIL')).length;
+lines.push(`DONE kit ${KIT_VERSION}: ${lines.length - failed} ok, ${failed} failed — ${navigator.userAgent}`);
+out.textContent = lines.join('\n');
+</script>

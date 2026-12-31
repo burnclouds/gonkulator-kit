@@ -23,8 +23,10 @@ function cloneWithHandles(value) {
   return structuredClone(value);
 }
 
-// Only device values may hold handles; everything else is held to what can really be stored.
-const clone = (key, value) => (key.startsWith('device:') ? cloneWithHandles(value) : structuredClone(value));
+// Only device values, and the undo record that keeps earlier ones, may hold handles; everything else is held to what
+// can really be stored.
+const clone = (key, value) => (key.startsWith('device:') || key === 'undo' ? cloneWithHandles(value)
+  : structuredClone(value));
 
 export function memoryBackend(initial = {}) {
   const values = new Map(Object.entries(initial).map(([key, value]) => [key, clone(key, value)]));
@@ -89,25 +91,29 @@ export function indexedDBBackend({ app, folder = appFolder(), factory = globalTh
       transaction.onabort = () => reject(failure ?? transaction.error);
       const store = transaction.objectStore('kv');
       const read = {};
+      const finish = () => {
+        try {
+          const done = work(read);
+          result = done.result;
+          if (done.clear) store.clear();
+          for (const [name, value] of Object.entries(done.writes ?? {})) {
+            if (value === undefined) store.delete(name);
+            else store.put(value, name);
+          }
+        } catch (error) {
+          failure = error;
+          transaction.abort();
+        }
+      };
       let waiting = keys.length;
+      // With nothing to read there is no request to wait for.
+      if (!waiting) finish();
       for (const key of keys) {
         const request = store.get(key);
         request.onsuccess = () => {
           read[key] = request.result;
           waiting -= 1;
-          if (waiting) return;
-          try {
-            const done = work(read);
-            result = done.result;
-            if (done.clear) store.clear();
-            for (const [name, value] of Object.entries(done.writes ?? {})) {
-              if (value === undefined) store.delete(name);
-              else store.put(value, name);
-            }
-          } catch (error) {
-            failure = error;
-            transaction.abort();
-          }
+          if (!waiting) finish();
         };
       }
     });

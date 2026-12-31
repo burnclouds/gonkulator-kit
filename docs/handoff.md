@@ -164,3 +164,13 @@ Not confirmed: a re-review of the `deleteDatabase` fix. Not tried: real file pic
 ## 2026-12-29: `replace` in one step (kit 0.4.0)
 
 `store.replace` also takes `device`, `lastSaved` and `discard` (see `manifest-contract.md`). 144 kit tests pass. Copied into the app. Not reviewed; not checked against real IndexedDB.
+
+## 2026-12-30: kit 0.5.0 (Finance Register slice 9, task 1)
+
+Added, all additive except that undoing back to "no data" now clears the whole store: `change(edit, { saved })` and `asSaved`; union groups and `unionOrder`; the `markWeakened` warning; `edit`, `device`, `lastSaved` and `label` in one step on `applyMerge` and `replace`; undo of an adopt or replace puts back device values and baselines; `setDevice` `fileId` guard and `updateDevice`; `replace` keeps `preUpgrade` and `beforeRepair`; empty `transact` works in IndexedDB; `KIT_VERSION`, `shapeOf`, `tools/vendor.mjs`; restore keeps union items. Contract updated.
+
+181 Node tests pass. `tests/browser.html` against real IndexedDB, headless Chromium 153: 12 of 12 (replace keeping undo and with `discard`, a real file handle put back by undo, undo to empty, empty `transact`, abort). Firefox not run. Not reviewed. **Not vendored into any app.**
+
+Preview of an identical file, 20,000 small records, Node 20, memory backend: 1.4 s (0.4.0 on the same data: 1.45 s); of it merge about 1.0 s, parse 0.05 s; a change 0.12 s. The profile is spread (canonical text about a quarter, `joinRecords`, `groupsOf`, time parsing), with no single cause, so nothing was changed.
+
+`vendor.mjs`'s git branch (commit printed, uncommitted changes refused) is untested: the kit is not under git.

@@ -1,4 +1,4 @@
-# Manifest and kit core contract (kit 0.4.0)
+# Manifest and kit core contract (kit 0.5.0)
 
 Merge rules are in `sync-and-merge.md`. This file gives the shapes. Modules are in `kit/core/`: `merge.js`, `envelopes.js`, `store.js`, with `records.js` (shared) and `backends.js` (storage).
 
@@ -11,7 +11,7 @@ Merge rules are in `sync-and-merge.md`. This file gives the shapes. Modules are 
 - **Record:** `id` (non-empty string), `updatedAt`, optional `createdAt`, `deletedAt` and `notTaken` (list of fingerprints, written by the kit), the app's fields.
 - **Times:** ISO with a zone, such as `2026-01-01T00:00:00.000Z`. `deletedAt: null` is refused; leave it out.
 - **Singleton:** like a record with no `id` and no `deletedAt`. An unedited one has `updatedAt` `1970-01-01T00:00:00.000Z`.
-- Unknown fields and unknown top-level keys are kept.
+- Unknown fields and unknown top-level keys survive a read. A merge does not mix a group: it takes each group whole from one copy, so an unknown field (part of the `default` group) goes with whichever copy that group is taken from (see Shape and version).
 - `copyMarker` is reserved (no collection or singleton may take the name). It marks a text as a saved copy and is no part of the data.
 
 ## Copy marker
@@ -31,6 +31,7 @@ Merge rules are in `sync-and-merge.md`. This file gives the shapes. Modules are 
           time: 'sideUpdatedAt',
           fields: ['mark', 'basis', 'b'],
           revives: true,                                                // optional
+          union: false,                                                 // optional, see Union groups
           mark: {                                                       // optional
             field: 'mark', basis: 'basis', covers: 'main',
             strong: 'reconciled', fallback: 'cleared', empty: 'unreconciled',
@@ -50,6 +51,7 @@ Merge rules are in `sync-and-merge.md`. This file gives the shapes. Modules are 
 
 - Every field not named in a group, unknown ones included, is in the `default` group, timed by `updatedAt`.
 - A group needs a `fields` list, and its time field on any record that has one of its fields.
+- `union` (boolean): see Union groups.
 - `revives` (boolean, default `true`): `false` marks a minor group, such as a bank ID or row order. A change to it merges as usual but never restores a deleted record. The `default` group always revives. Because `change` refuses an edit that leaves a record deleted, it also refuses a minor-group edit of a deleted record.
 - `default` and `*` are not group names, nor is `main`.
 - `id`, `createdAt`, `updatedAt`, `deletedAt` and `notTaken` are the kit's: a group or `immutable` cannot name them.
@@ -61,6 +63,29 @@ Merge rules are in `sync-and-merge.md`. This file gives the shapes. Modules are 
 - `validate` must depend only on the record it is given. The store does not check the same stored text twice (see below).
 - The manifest must not be altered after `openStore`.
 - Other manifest keys are ignored.
+
+## Shape and version
+
+- **Any new collection, group, mark coverage or union option raises `schemaVersion`,** with an upgrade step, so that an older copy of the app refuses the file (`newer-version`) instead of damaging it. Without that, an older copy takes a whole `default` group over a newer field, reads a mark over an unknown field as broken, and treats an unknown collection as one value to choose.
+- `shapeOf(manifest)` is a fingerprint of the collections, groups (fields, time, `revives`, `union`, `mark`), immutable fields, singletons and reference ends. Functions and `schemaVersion` are not in it. **Pin `SCHEMA_VERSION` and `shapeOf(manifest)` together in an app test**, so that a change of shape cannot pass unnoticed.
+- Moving a field into a new group needs an upgrade that stamps the group's time.
+- **Upgrades are deterministic and work one record at a time:** no clock, no random value, nothing that depends on which other records are there. Two devices upgrade their copies separately and then merge; anything else gives two records or a false conflict. A step that makes an ID gives two records.
+- A step is never edited once shipped. It runs before the file's form is checked, so it must pass over what is not a list or not an object and leave the refusal to the kit.
+- A merge that changes nothing leaves the stored text as it was, in the old version. When `load` gives `upgradedFrom`, save `serialize(data)`, not `exportText`, or old text can be written over a newer file. The `backup` of `replace` and `deleteDatabase` is still the stored text.
+- A data file's `kitVersion` is the kit that made the file. It is not advanced.
+
+## Union groups
+
+`union: true` makes a group of exactly one field, a list, with no `mark`. Items are added and never edited.
+
+- Lists alike are kept as they are. Otherwise the result is the distinct items of both, told apart and **sorted by canonical text**, which makes any number of copies agree in any order.
+- `unionOrder(list)` (from `merge.js`) gives that order. Store every new list in it, or a merge with an older copy of the list reorders it and reports a change.
+- The time is the later one. Never a conflict, never in `skipped`.
+- A whole-record choice takes the union too, and so does a restore: **a merge or restore cannot take an item out** of a record both copies have. An item taken out of one copy returns from the other.
+
+## Public helpers of records.js
+
+`KIT_VERSION`, `COPY_MARKER`, `RESERVED_TOP`, `DataError`, `isPlain`, `canonical`, `sameJson`, `compare`, `fingerprint`, `isTime`, `ms`, `nextTime`, `specOf`, `groupsOf`, `groupValues`, `knownKeys`, `shapeOf`, `checkManifest`, `checkShape`, `normalize`, `isBlank`. `checkStorable` and `recordProblem` are for the kit's own use.
 
 ## Marks
 
@@ -90,6 +115,8 @@ A mark vouches for the fields of the group in `covers` (`'main'` is the default 
 | `setMark(record, spec, group, value, now)` | New record with the mark, its basis and a new group time |
 | `marksInvalidated(record, copies, spec, { newlySet? })` | `[{ group, field, stored, reads }]` |
 | `deleteRecord(record, spec, now)` | New record with `deletedAt` after all group times |
+| `asSaved(next, savedRecord, spec)` | For an undo that takes back part of a record: each group holding the saved values gets the saved time, or none. `next` itself when the two `deletedAt` differ or there is no saved record |
+| `unionOrder(list)` | The distinct items, sorted by canonical text |
 | `unresolved(report)` | Conflicts with `choice === null` |
 
 `spec` is `manifest.collections[name]`. `choices` is `{ [conflict.key]: 'base' | 'incoming' }` and needs `now`. Without `now` there are no future-time warnings.
@@ -99,7 +126,8 @@ A mark vouches for the fields of the group in `covers` (`'main'` is the default 
 - `added`, `changed`, `removed`, `restored`: `{ collection, id, before?, after }`. `id` is `null` for singletons and unknown top-level data. `added` and `changed` records carry `live`; `restored` carries `reason: 'edited' | 'referenced'`.
 - `skipped`: `{ collection, id, group, kept, incoming, times: { kept, incoming } }`: older values of the other copy that differ and are not taken. With `group: '*'` the whole incoming record was passed over by an earlier choice; `times` are each record's latest group time. This includes ordinary local edits that the other copy has not had yet, which merge cannot tell from a lost concurrent edit, so word it neutrally.
 - `conflicts`: `{ key, collection, id, group, choice, base, incoming }`; `base` and `incoming` are that group's fields. With `group: '*'` they are the whole records, with `errors` saying why the mix is invalid. The chosen record is taken whole and every group of it is timed again. Until then the one changed last is shown. A `*` choice picks contents, not deletion: the record stays live if either copy changed it after the deletion, whichever is chosen.
-- `warnings`: `{ type, collection, id, … }`, type `referencedDeleted`, `deadConflict` (both versions), `future` (`field`, `time`), `app` (`message`), `missingReference` (`target`, `targetId`; a live record points at one that is not there), `markInvalidated` (`group`, `field`, `stored`, `reads`; live records), `missingCollection` (`collection`, `copy: 'stored' | 'incoming'`; from the store), `fieldsRemoved` (`fields`, restore only).
+- `warnings`: `{ type, collection, id, … }`, type `referencedDeleted`, `deadConflict` (both versions), `future` (`field`, `time`), `app` (`message`), `missingReference` (`target`, `targetId`; a live record points at one that is not there), `markInvalidated` (`group`, `field`, `stored`, `reads`; live records), `missingCollection` (`collection`, `copy: 'stored' | 'incoming'`; from the store), `fieldsRemoved` (`fields`, restore only), `markWeakened` (`group`, `field`, `from: 'base' | 'incoming'`, `was`, `reads`).
+- `markWeakened`: a live merged record that both copies hold differently, where the live copy named by `from` reads strong and the merged **stored** value is not the strong one, because a later mark won. A stored strong value that no longer holds is `markInvalidated` instead. An ordinary unmark, not yet in the other copy, raises it too: an app that wants silence there compares with its last synced copy.
 
 **Times of a choice:** a choice on a record that stands by itself is timed "now" (and after the old and deletion times). A choice on a deleted record, or one kept only by a reference, is timed the old time + 1 ms so that it stays deleted. Such a choice beats the tied copy only: any later edit elsewhere, even one made before the choice, wins over it.
 
@@ -125,26 +153,40 @@ A mark vouches for the fields of the group in `covers` (`'main'` is the default 
 | `load()` | `{ state: 'empty' }`, `{ state: 'ready', data, upgradedFrom, warnings }` or `{ state: 'readonly', code, message, raw }` |
 | `exportText()` | `{ ok, text }`, the stored text as it is |
 | `create(data)` | `{ ok }`; only when nothing is stored. Code `missing-collection` |
-| `change(edit)` | `{ ok, written, warnings? }`, `warnings` of type `markInvalidated`; `written: false` if nothing differs. Refuses (`bad-edit`) a removed record, a change without a later time, a change that leaves a record deleted, a changed identity, a lowered `schemaVersion`, `createdAt`, `notTaken` or immutable field. Refuses invalid data |
+| `change(edit, { saved? })` | See Taking a change back. `{ ok, written, warnings? }`, `warnings` of type `markInvalidated`; `written: false` if nothing differs. Refuses (`bad-edit`) a removed record, a change without a later time, a change that leaves a record deleted, a changed identity, a lowered `schemaVersion`, `createdAt`, `notTaken` or immutable field. Refuses invalid data; a thrown `edit` rejects |
 | `previewMerge(text, { assumeIdentity? })` | A review; writes nothing |
 | `chooseConflicts(review, choices)` | A new review; choice times are fixed now. Codes `unknown-review`, `unknown-choice`. A choice can bring up new conflicts, so repeat until none are open |
-| `applyMerge(review)` | `{ ok, written }`; codes `unknown-review`, `unresolved-conflicts`, `invalid-result`, `changed` |
-| `undo()` | `{ ok }`; one level; codes `nothing-to-undo`, `changed` |
-| `undoInfo()` | `{ ok: true, kind, at }` when `undo` would work now, else `{ ok: false, code, message }` with its codes; `changed` also has `kind` and `at`. `kind` is `'merge'`, `'adopt'`, `'restore'` or `'replace'`; `kind` and `at` are `null` for an undo kept by kit 0.2 |
+| `applyMerge(review, { edit?, device?, lastSaved?, label? })` | `{ ok, written }`; one transaction, see Writing in one step. Codes `unknown-review`, `unresolved-conflicts`, `invalid-result`, `changed`, `bad-key`, `is-copy`, `different-file`, `bad-edit` and those of `parse` |
+| `undo()` | `{ ok }`; one level, see Undo; codes `nothing-to-undo`, `changed` |
+| `undoInfo()` | `{ ok: true, kind, at, label? }` when `undo` would work now, else `{ ok: false, code, message }` with its codes; `changed` also has `kind` and `at`. `kind` is `'merge'`, `'adopt'`, `'restore'` or `'replace'`; `kind` and `at` are `null` for an undo kept by kit 0.2 |
 | `previewReplace(text, { assumeIdentity? })` | What a replace would lose or change; writes nothing. Any `fileId`, same app |
-| `replace(review, { backup, device?, lastSaved?, discard? })` | `{ ok }`; commits that preview. `backup` must equal the stored text. In the same transaction: `device` `{key: value}` under the device prefix (handles allowed; `undefined` deletes) and `lastSaved` `[{destination, text}]`, exact text, each parsing, unmarked and of the incoming `fileId`. `discard: true` (only the boolean, never inferred from `fileId`) first clears everything the store holds and keeps no undo copy; without it, the undo copy is kept and other keys stay. Any refusal writes nothing. Codes `unknown-review`, `changed`, `backup-required`, `bad-key`, `is-copy`, `different-file` and those of `parse` |
+| `replace(review, { backup, edit?, device?, lastSaved?, label?, discard? })` | `{ ok }`; commits that preview. `backup` must equal the stored text. `edit` and `label` as in `applyMerge`, on the incoming data. In the same transaction: `device` `{key: value}` under the device prefix (handles allowed; `undefined` deletes) and `lastSaved` `[{destination, text}]`, exact text, each parsing, unmarked and of the incoming `fileId`. `discard: true` (only the boolean, never inferred from `fileId`) first clears everything the store holds and keeps no undo copy; without it, the undo copy is kept, with `preUpgrade` and `beforeRepair` as `change` keeps them, and other keys stay. Any refusal writes nothing. Codes `unknown-review`, `changed`, `backup-required`, `bad-key`, `is-copy`, `different-file` and those of `parse` |
 | `compareBackup(text)` | `{ ok, differences: [{ collection, id, current, backup, currentLive, backupLive }] }` |
 | `previewRestore(text, [{ collection, id }])` | A review; codes `not-in-backup`, `deleted-in-backup`, `duplicate-selection`. Its `bringAlong: [{ collection, id }]` lists referenced records of the backup that could be selected too. Commit with `applyMerge` |
 | `setLastSaved(destination, text)` / `getLastSaved(destination, fileId)` | `{ ok }` / `{ text, at }` or `null`; codes `is-copy`, `empty` (no data stored), `different-file` (the stored data has another `fileId`, or none that can be read) |
 | `setCalculatorState(state)` / `getCalculatorState()` | Device only, never in the data file |
-| `setDevice(key, value)` / `getDevice(key)` | Device only. `{ ok }` / the value or `null`. Any value IndexedDB can hold, a file handle included; `undefined` deletes. Putting a value where no data is stored is refused (`empty`). A key that is not a non-empty string: `bad-key` / rejects |
+| `setDevice(key, value, { fileId? })` / `getDevice(key)` | Device only. `{ ok }` / the value or `null`. Any value IndexedDB can hold, a file handle included; `undefined` deletes. Putting a value where no data is stored is refused (`empty`). With `fileId`, refused (`different-file`) when other data is stored, deleting included. A key that is not a non-empty string: `bad-key` / rejects |
+| `updateDevice(key, fn, { fileId? })` | `{ ok }`. Reads and writes in one transaction: `fn` is synchronous, gets the value or `null`, returns the new one; `undefined` deletes. The same refusals as `setDevice`; an async `fn` is `bad-edit`. It is not a lock across transactions |
 | `deleteDatabase({ backup })` | `{ ok }` once everything this store holds is deleted: data, undo, `preUpgrade`, `beforeRepair`, baselines, calculator state and device values. `backup` must equal the stored text, else `backup-required`; with no data, or a stored value that is not text, none is needed. One transaction; the empty database stays |
+
+**Read-only:** when the stored text cannot be read, `load` gives `{ state: 'readonly', code, message, raw }`, and `change` and every preview but `previewReplace` refuse with `{ code: 'read-only', reason: <that code>, message, raw }`. Offer `raw` as a file.
+
+**Taking a change back:** `change(edit, { saved })`, where `saved` is parsed data with the stored data's `app`, `fileId` and `schemaVersion` and every collection present, as `parse` gives it (anything else is refused, `bad-saved`, and `edit` is not called). The edit may then also, record by record:
+- leave out a record that `saved` does not have;
+- put a group to values **and** time that both equal those in `saved`, though the time goes back;
+- give a record the `deletedAt` that `saved` has, absent included. The rule against leaving a record deleted is then skipped for that record.
+
+`createdAt`, `notTaken`, immutable fields and top-level keys keep their rules. References to a removed record are the app's to check.
+
+**Writing in one step:** `edit` in `applyMerge` and `replace` is synchronous, gets a copy of the merged or incoming data, and returns new data or `null` (nothing to add). The result passes the `change` rules and the file check. `device` is `{key: value}` (`undefined` deletes); `lastSaved` is `[{destination, text}]`, checked against the resulting `fileId`. Any refusal or failed write writes nothing. In `applyMerge`, "unchanged" is judged after `edit`: `device` and `lastSaved` are then still written, `written` is `false`, no undo record is made and an earlier one is left as it is. `replace` always writes.
+
+**Undo** puts back the data the last `applyMerge` or `replace` wrote over. Where there was no data before, it clears **everything** the store holds (calculator state and device values included). For an `adopt` or a `replace` it also puts back the earlier values of the `device` and `lastSaved` keys written in that step; after a `merge` or `restore` they stay, since a file still holds what was read from it. It does not reverse device values written by other calls, and there is one level. An app's own "undone" means "as if never done": a file or copy that already holds the undone version brings it back at the next merge, and the review shows it. One limit: after opening over a blank register, then saving elsewhere, then Undo, that new destination's last synced text stays until the data is removed.
 
 **Speed:** `load` and `change` remember the last stored text that passed every check. While the stored text is exactly that text, it is not checked again; any other text is read and checked in full, and everything `change` writes is checked in full every time. Callers always get their own copy. Old or short data is never remembered.
 
-**After a discarding replace:** the old data, undo copy, `preUpgrade`, `beforeRepair`, baselines, calculator state and device values are all gone. A late `setDevice` from another tab is still accepted, so the app should hold one lock around saving and replacing.
+**After a discarding replace:** the old data, undo copy, `preUpgrade`, `beforeRepair`, baselines, calculator state and device values are all gone. A late `setDevice` from another tab is still accepted, so the app should hold one lock around saving and replacing. With `{ fileId }`, `setDevice` and `updateDevice` refuse that late write (`different-file`) when the data now stored is another.
 
-**After a removal:** the check and the deletion are one transaction, so a write from another tab either comes first (and the removal is refused) or finds no data: `change`, `applyMerge` and `replace` of an older review, `setLastSaved` and `setDevice` then write nothing. The exceptions: `create` and a merge reviewed on an empty store start new data, as asked; `setCalculatorState` is not guarded, so it must not be given file text. Once new data exists, a late `setDevice` from a tab that has not noticed the removal is accepted (a `setLastSaved` only if the `fileId` matches), so the app should hold one lock around each save and around removal, and reload other tabs.
+**After a removal:** the check and the deletion are one transaction, so a write from another tab either comes first (and the removal is refused) or finds no data: `change`, `applyMerge` and `replace` of an older review, `setLastSaved` and `setDevice` then write nothing. The exceptions: `create` and a merge reviewed on an empty store start new data, as asked; `setCalculatorState` is not guarded, so it must not be given file text. Once new data exists, a late `setDevice` from a tab that has not noticed the removal is accepted (a `setLastSaved` only if the `fileId` matches), so the app should hold one lock around each save and around removal, and reload other tabs. With `{ fileId }`, `setDevice` and `updateDevice` refuse that late write (`different-file`) when the data now stored is another.
 
 **Review:** `{ ok, kind: 'merge' | 'adopt' | 'restore', result, report, errors, nothingToChange, warnings, base, incoming, copy }`, plus `bringAlong` for a restore. It is a copy for display: changing it does not change what is written. `base` and `incoming` are what was merged, so an app's checks need not read the data again: `base` is the stored data (a blank envelope for an empty store), `incoming` the file as read. For a restore, `incoming` is not the backup file but the current data with the selected records filed in. `nothingToChange` is true only with no change, conflict, skipped item or warning; `applyMerge` returns `written: false` whenever the data would be the same, whatever it says.
 
@@ -152,4 +194,6 @@ A mark vouches for the fields of the group in `covers` (`'main'` is the default 
 
 `preUpgrade` and `beforeRepair` have no method that reads them back yet.
 
-Stored keys: `data`, `undo`, `preUpgrade`, `beforeRepair` (stored text that lacked a collection, kept when first written over), `lastSaved:…`, `calculatorState`, `device:…`. The `undo` value is `{ before, after, kind, at }`. `memoryBackend` keeps fake handles (objects with methods) in `device:` values by reference; anything else is cloned as IndexedDB would. Database: `gonkulator:<app>:<folder>`.
+`tools/vendor.mjs <app/kit folder> [--force]` copies `kit/core/*.js` and `KIT_VERSION` into an app and writes `KIT_HASH`. It refuses when `KIT_VERSION` and `records.js` differ, when the target's files do not match its `KIT_HASH` (unless `--force`, which overwrites the kit's files and deletes nothing), and, if the kit is a git repository, when it has uncommitted changes.
+
+Stored keys: `data`, `undo`, `preUpgrade`, `beforeRepair` (stored text that lacked a collection, kept when first written over), `lastSaved:…`, `calculatorState`, `device:…`. The `undo` value is `{ before, after, kind, at, label?, was? }`; `was` holds earlier device and `lastSaved` values, `before` is absent where there was no data. `memoryBackend` keeps fake handles (objects with methods) in `device:` values and `undo` by reference; anything else is cloned as IndexedDB would. Database: `gonkulator:<app>:<folder>`.

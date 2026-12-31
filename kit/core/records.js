@@ -1,5 +1,8 @@
 // What merge, envelopes and store share: canonical text, change times, field groups and the manifest.
 
+// The same as the KIT_VERSION file; a test and tools/vendor.mjs compare them.
+export const KIT_VERSION = '0.5.0';
+
 // Marks a text as a saved copy. It belongs to the text, not to the data: `parse` takes it out.
 export const COPY_MARKER = 'copyMarker';
 export const RESERVED_TOP = ['app', 'fileId', 'schemaVersion', 'kitVersion', COPY_MARKER];
@@ -110,6 +113,13 @@ export function checkManifest(manifest) {
     if (Object.values(groups).some(g => g.revives !== undefined && typeof g.revives !== 'boolean')) {
       fail(`revives must be true or false (${name}).`);
     }
+    // A union group is one list with no mark: its items are joined, so there is nothing to vouch for.
+    if (Object.values(groups).some(g => g.union !== undefined && typeof g.union !== 'boolean')) {
+      fail(`union must be true or false (${name}).`);
+    }
+    if (Object.values(groups).some(g => g.union && (g.fields.length !== 1 || g.mark !== undefined))) {
+      fail(`a union group has exactly one field and no mark (${name}).`);
+    }
     const times = Object.values(groups).map(g => g.time);
     const fields = Object.values(groups).flatMap(g => g.fields);
     if (Object.keys(groups).some(g => ['default', 'main', '*'].includes(g))) fail(`"default", "main" and "*" are reserved group names (${name}).`);
@@ -138,6 +148,29 @@ export function checkManifest(manifest) {
   }
 }
 
+// A fingerprint of what decides how data merges: collections, groups, immutable fields, singletons and reference
+// ends. Functions and `schemaVersion` are left out. An app pins the two together, so that a change of shape cannot
+// pass without a new version.
+export function shapeOf(manifest) {
+  const sorted = list => [...list].sort(compare);
+  const group = ({ time, fields, revives, union, mark }) => ({
+    time, fields: sorted(fields), revives: revives !== false, union: union === true,
+    ...(mark && { mark: {
+      field: mark.field, basis: mark.basis, covers: mark.covers === 'main' ? 'default' : mark.covers,
+      strong: mark.strong, fallback: mark.fallback, empty: mark.empty,
+    } }),
+  });
+  const specs = held => Object.fromEntries(Object.entries(held).map(([name, { groups = {}, immutable = [] }]) => [name, {
+    groups: Object.fromEntries(Object.entries(groups).map(([key, value]) => [key, group(value)])),
+    immutable: sorted(immutable),
+  }]));
+  return fingerprint({
+    collections: specs(manifest.collections),
+    singletons: specs(manifest.singletons ?? {}),
+    references: sorted((manifest.references ?? []).map(({ from, to }) => canonical([from, to]))),
+  });
+}
+
 // The groups of a record, the default one first: {name, time, has(key)}, and `fields` for all but the default.
 export function groupsOf(spec) {
   const groups = Object.entries(spec.groups ?? {});
@@ -145,7 +178,8 @@ export function groupsOf(spec) {
   return [
     { name: 'default', time: 'updatedAt', revives: true, has: key => !taken.has(key) },
     ...groups.map(([name, g]) => ({
-      name, time: g.time, fields: g.fields, revives: g.revives !== false, has: key => g.fields.includes(key),
+      name, time: g.time, fields: g.fields, revives: g.revives !== false, union: g.union === true,
+      has: key => g.fields.includes(key),
     })),
   ];
 }
@@ -165,6 +199,9 @@ export function recordProblem(record, spec, singleton, groups = groupsOf(spec)) 
     const used = group.name === 'default' || record[group.time] !== undefined
       || group.fields.some(field => Object.hasOwn(record, field) && record[field] !== undefined);
     if (used && !isTime(record[group.time])) return `needs a valid ${group.time}`;
+    if (group.union && record[group.fields[0]] !== undefined && !Array.isArray(record[group.fields[0]])) {
+      return `needs a list in ${group.fields[0]}`;
+    }
   }
   return null;
 }

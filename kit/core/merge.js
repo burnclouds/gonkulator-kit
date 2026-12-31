@@ -61,6 +61,32 @@ export function putRecord(record, changes, spec, now) {
   return selfLive(out, spec) ? out : restoreRecord(out, spec, now);
 }
 
+// The distinct items of a list, in the order a union group keeps them: by canonical text.
+export function unionOrder(list) {
+  const byText = new Map(list.map(item => [canonical(item), item]));
+  return [...byText.keys()].sort(compare).map(text => byText.get(text));
+}
+
+// The values of a union group of two records. Lists alike stay as they are; otherwise the distinct items of both.
+function unionValues([a, b], { fields: [field] }) {
+  if (canonical(a) === canonical(b)) return a;
+  return { [field]: unionOrder([...(a[field] ?? []), ...(b[field] ?? [])]) };
+}
+
+// For an undo that takes back only part of a record: each group that holds the values `saved` has gets the time
+// `saved` has, or none. Where the deletion marks differ, `next` is returned as it is, since an older time could
+// then leave the record deleted.
+export function asSaved(next, saved, spec) {
+  if (!saved || next.deletedAt !== saved.deletedAt) return next;
+  const out = structuredClone(next);
+  for (const group of groupsOf(spec)) {
+    if (canonical(groupValues(next, group)) !== canonical(groupValues(saved, group))) continue;
+    if (saved[group.time] === undefined) delete out[group.time];
+    else out[group.time] = saved[group.time];
+  }
+  return out;
+}
+
 // Reverses a deletion, contents as they are.
 export function restoreRecord(record, spec, now) {
   const times = groupsOf(spec).map(g => record[g.time]);
@@ -112,6 +138,21 @@ export function marksInvalidated(record, copies, spec, { newlySet = false } = {}
   return found;
 }
 
+// The marks that one of `copies` reads as strong and `record` does not even store as strong: a later, weaker mark
+// took their place. A stored strong value that no longer holds is `marksInvalidated`'s to say. `copies` are
+// [base, incoming]; one that is not live is passed as undefined.
+function marksWeakened(record, copies, spec) {
+  const found = [];
+  for (const [group, { mark }] of Object.entries(spec.groups ?? {})) {
+    if (!mark || record[mark.field] === mark.strong) continue;
+    const at = copies.findIndex(copy => copy && effectiveMark(copy, spec, group) === mark.strong);
+    if (at >= 0) {
+      found.push({ group, field: mark.field, from: SIDES[at], was: mark.strong, reads: effectiveMark(record, spec, group) });
+    }
+  }
+  return found;
+}
+
 export const unresolved = report => report.conflicts.filter(c => c.choice === null);
 
 const later = (a, b) => {
@@ -150,6 +191,12 @@ function joinRecords(a, b, spec, choices, keyOf) {
     const times = [a[group.time], b[group.time]];
     let pick = 0;
     let time = later(...times);
+    if (group.union) {
+      // Nothing is left out, so there is never a tie or a skipped value.
+      parts.push(...Object.entries(unionValues(values, group)));
+      if (time !== undefined) parts.push([group.time, time]);
+      continue;
+    }
     if (ms(times[0]) !== ms(times[1])) {
       pick = ms(times[0]) > ms(times[1]) ? 0 : 1;
       if (pick === 0 && times[1] !== undefined && texts[0] !== texts[1]) {
@@ -201,14 +248,16 @@ function latest(a, b, spec) {
   return x[1] <= y[1] ? 0 : 1;
 }
 
-// One copy's record taken whole, in place of the mixed one.
+// One copy's record taken whole, in place of the mixed one. A union group stays joined, or the other copy's items
+// would return at the next merge.
 function wholeRecord(source, joined, spec) {
   const parts = [];
   if (joined.id !== undefined) parts.push(['id', joined.id]);
   if (joined.createdAt !== undefined) parts.push(['createdAt', joined.createdAt]);
   for (const group of groupsOf(spec)) {
-    parts.push(...Object.entries(groupValues(source, group)));
-    if (source[group.time] !== undefined) parts.push([group.time, source[group.time]]);
+    const from = group.union ? joined : source;
+    parts.push(...Object.entries(groupValues(from, group)));
+    if (from[group.time] !== undefined) parts.push([group.time, from[group.time]]);
   }
   if (joined.deletedAt !== undefined) parts.push(['deletedAt', joined.deletedAt]);
   if (joined.notTaken !== undefined) parts.push(['notTaken', joined.notTaken]);
@@ -432,6 +481,7 @@ function describe(base, incoming, result, manifest, adopt) {
   const report = { added: [], changed: [], removed: [], restored: [], skipped: [], conflicts: [], warnings: [] };
   const wasLive = liveIds(base, manifest);
   const isLive = liveIds(result, manifest);
+  const theirsLive = liveIds(incoming, manifest);
   const item = (collection, id, before, after, more) => structuredClone({ collection, id, before, after, ...more });
   report.warnings.push(...missingReferences(result, manifest, isLive));
 
@@ -454,6 +504,12 @@ function describe(base, incoming, result, manifest, adopt) {
         const copies = old && theirs.has(id) && canonical(old) !== canonical(theirs.get(id)) ? [old, theirs.get(id)] : [];
         for (const found of marksInvalidated(record, copies, spec)) {
           report.warnings.push({ type: 'markInvalidated', collection: name, id, ...found });
+        }
+        const marked = copies.length && [
+          wasLive.get(name).has(id) ? old : undefined, theirsLive.get(name).has(id) ? theirs.get(id) : undefined,
+        ];
+        for (const found of marked ? marksWeakened(record, marked, spec) : []) {
+          report.warnings.push({ type: 'markWeakened', collection: name, id, ...found });
         }
       }
       if (!old) {

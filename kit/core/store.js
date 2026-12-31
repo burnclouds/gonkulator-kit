@@ -3,10 +3,10 @@
 
 import { indexedDBBackend } from './backends.js';
 import { checkIdentity, createEnvelope, parse, serialize, validate } from './envelopes.js';
-import { liveIds, marksInvalidated, merge, selfLive, unresolved } from './merge.js';
+import { liveIds, marksInvalidated, merge, selfLive, unionOrder, unresolved } from './merge.js';
 import {
-  DataError, canonical, checkManifest, fingerprint, groupValues, groupsOf, knownKeys, ms, nextTime, normalize, sameJson,
-  specOf,
+  DataError, canonical, checkManifest, checkShape, fingerprint, groupValues, groupsOf, isPlain, knownKeys, ms, nextTime,
+  normalize, sameJson, specOf,
 } from './records.js';
 
 export { memoryBackend, indexedDBBackend, databaseName } from './backends.js';
@@ -45,14 +45,16 @@ function sameContents(before, after, manifest) {
 }
 
 // What is wrong with an edit, as text, or null. A record may not vanish, and what changes needs a later time.
-function editProblem(before, after, manifest) {
+// With `saved`, the last saved copy of this data, a change may also be taken back to exactly what it holds.
+function editProblem(before, after, manifest, saved) {
   for (const key of ['app', 'fileId', 'schemaVersion']) {
     if (after[key] !== before[key]) return `An edit cannot change ${key}.`;
   }
   for (const key of Object.keys(before)) {
     if (!Object.hasOwn(after, key)) return `An edit cannot take out "${key}".`;
   }
-  const check = (name, old, next) => {
+  // `kept` is the record as `saved` has it, or undefined.
+  const check = (name, old, next, kept) => {
     const spec = specOf(manifest, name);
     if (old.createdAt !== undefined && next.createdAt !== old.createdAt) return `An edit cannot change createdAt in "${name}".`;
     for (const field of [...(spec.immutable ?? []), 'notTaken']) {
@@ -63,8 +65,12 @@ function editProblem(before, after, manifest) {
     for (const group of groupsOf(spec)) {
       const changed = canonical(groupValues(old, group)) !== canonical(groupValues(next, group));
       const forward = changed ? ms(next[group.time]) > ms(old[group.time]) : ms(next[group.time]) >= ms(old[group.time]);
-      if (!forward) return `A change in "${name}" needs a later ${group.time}.`;
+      const putBack = () => kept !== undefined && next[group.time] === kept[group.time]
+        && canonical(groupValues(next, group)) === canonical(groupValues(kept, group));
+      if (!forward && !putBack()) return `A change in "${name}" needs a later ${group.time}.`;
     }
+    // The deletion mark as `saved` has it, absent included, stands whatever it does to the record.
+    if (kept !== undefined && next.deletedAt === kept.deletedAt) return null;
     if (old.id !== undefined && next.deletedAt !== undefined && next.deletedAt === old.deletedAt
       && canonical(old) !== canonical(next) && !selfLive(next, spec)) {
       return `An edit in "${name}" would leave the record deleted. Put it again to bring it back.`;
@@ -81,18 +87,23 @@ function editProblem(before, after, manifest) {
   };
   for (const name of Object.keys(manifest.collections)) {
     const current = new Map(after[name].map(r => [r.id, r]));
+    const kept = new Map((saved?.[name] ?? []).map(r => [r.id, r]));
     for (const old of before[name]) {
-      if (!current.has(old.id)) return `An edit cannot take a record out of "${name}". Mark it deleted.`;
+      if (!current.has(old.id)) {
+        // A record that was never saved may be taken out again.
+        if (saved && !kept.has(old.id)) continue;
+        return `An edit cannot take a record out of "${name}". Mark it deleted.`;
+      }
       const next = current.get(old.id);
       // An untouched record passes every rule.
       if (sameJson(old, next)) continue;
-      const problem = check(name, old, next);
+      const problem = check(name, old, next, kept.get(old.id));
       if (problem) return problem;
     }
   }
   for (const name of Object.keys(manifest.singletons ?? {})) {
     const problem = before[name] !== undefined && !sameJson(before[name], after[name])
-      && check(name, before[name], after[name]);
+      && check(name, before[name], after[name], saved?.[name]);
     if (problem) return problem;
   }
   return null;
@@ -150,6 +161,12 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
       return undefined;
     }
   }
+  // The refusals of a device value, as what a transaction returns, or null.
+  const otherData = (raw, fileId) => (fileId !== undefined && raw !== undefined && fileIdOf(raw) !== fileId
+    ? { result: refused('different-file', 'The data on this device is not what that value belongs to.') } : null);
+  // Nothing is put where there is no data, so that a removal is not followed by leftovers from another tab.
+  const putDevice = (raw, key, value, fileId) => otherData(raw, fileId) ?? (value !== undefined && raw === undefined
+    ? { result: refused('empty', 'There is no data on this device.') } : null);
   const readOnly = stored => refused('read-only', stored.message, { reason: stored.code, raw: stored.raw });
 
   // The file text for `data`, checked by reading it back.
@@ -166,6 +183,48 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
     return ok({ text, data: back.data });
   }
 
+  // What an edit of `before` gives, held to the rules of an edit and of the file.
+  function checkEdit(before, next, saved) {
+    if (typeof next?.then === 'function') return refused('bad-edit', 'An edit cannot be asynchronous.');
+    // Seen here: the check below would upgrade the text, and so hide it.
+    if (next?.schemaVersion < before.schemaVersion) return refused('bad-edit', 'An edit cannot lower schemaVersion.');
+    const checked = textFor(next);
+    if (!checked.ok) return checked;
+    const problem = editProblem(before, checked.data, manifest, saved);
+    return problem ? refused('bad-edit', problem) : checked;
+  }
+
+  // Whether `saved` can be what `data` was saved as.
+  function savedFits(saved, data) {
+    if (!isPlain(saved) || ['app', 'fileId', 'schemaVersion'].some(key => saved[key] !== data[key])) return false;
+    // A list left out would read as never saved, and let its records be removed.
+    if (Object.keys(manifest.collections).some(name => saved[name] === undefined)) return false;
+    try {
+      checkShape(saved, manifest);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // The stored values for `device` ({key: value}) and `lastSaved` ([{destination, text}]) beside data of `fileId`.
+  function besides(device, lastSaved, fileId) {
+    const values = {};
+    for (const [key, value] of Object.entries(device)) {
+      if (!isDeviceKey(key)) return refused('bad-key', 'A device key is a non-empty string.');
+      values[DEVICE + key] = value;
+    }
+    for (const { destination, text } of lastSaved) {
+      const parsed = parseSaved(text);
+      if (!parsed.ok) return parsed;
+      if (parsed.data.fileId !== fileId) {
+        return refused('different-file', 'The data that takes its place is not what that text belongs to.');
+      }
+      values[savedKey(destination, fileId)] = { text, at: new Date(now()).toISOString() };
+    }
+    return ok({ values });
+  }
+
   // Data from an older version is kept as it was when first written over.
   const writes = (raw, text, stored) => ({
     [DATA]: text,
@@ -174,8 +233,13 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
     ...(stored.warnings?.length && { [BEFORE_REPAIR]: raw }),
   });
 
-  // The one-level undo: what was there, what was written, and by what.
-  const undoRecord = (before, after, kind) => ({ before, after, kind, at: new Date(now()).toISOString() });
+  // The one-level undo: what was there, what was written, by what, the caller's name for it, and `was`: the earlier
+  // device values and baselines to put back with it.
+  const undoRecord = (before, after, kind, label, was) => ({
+    before, after, kind, at: new Date(now()).toISOString(), ...(label !== undefined && { label }), ...(was && { was }),
+  });
+  // The values that `writes` is about to replace, `undefined` where there is none.
+  const earlier = (read, values) => Object.fromEntries(Object.keys(values).map(key => [key, read[key]]));
   // Why there is nothing that can be undone, or null.
   const undoRefusal = (undo, data) => {
     if (!undo) return refused('nothing-to-undo', 'There is nothing to undo.');
@@ -284,27 +348,24 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
         : { writes: { [DATA]: checked.text }, result: ok() }));
     },
 
-    // `edit` is synchronous, gets a copy of the data as stored now, and returns the new data or null.
-    async change(edit) {
+    // `edit` is synchronous, gets a copy of the data as stored now, and returns the new data or null. With `saved`,
+    // the parsed data last saved, the edit may also take changes back to what it holds.
+    async change(edit, { saved } = {}) {
       let keep;
       const result = await backend.transact([DATA], read => {
         const raw = read[DATA];
         const stored = isKept(raw) ? keptState(kept.data) : readStored(raw);
         if (stored.state === 'empty') return { result: refused('empty', 'There is no data to change.') };
         if (stored.state === 'readonly') return { result: readOnly(stored) };
+        if (saved !== undefined && !savedFits(saved, stored.data)) {
+          return { result: refused('bad-saved', 'That is not a saved copy of this data.') };
+        }
         const clean = keepable(stored);
         if (clean) keep = { raw, data: stored.data };
         const next = edit(clean ? JSON.parse(raw) : structuredClone(stored.data));
         if (next === null) return { result: ok({ written: false }) };
-        if (typeof next?.then === 'function') return { result: refused('bad-edit', 'An edit cannot be asynchronous.') };
-        // Seen here: the check below would upgrade the text, and so hide it.
-        if (next?.schemaVersion < stored.data.schemaVersion) {
-          return { result: refused('bad-edit', 'An edit cannot lower schemaVersion.') };
-        }
-        const checked = textFor(next);
+        const checked = checkEdit(stored.data, next, saved);
         if (!checked.ok) return { result: checked };
-        const problem = editProblem(stored.data, checked.data, manifest);
-        if (problem) return { result: refused('bad-edit', problem) };
         // Said, so that an edit which did nothing is not taken for one that was kept.
         if (sameContents(stored.data, checked.data, manifest)) return { result: ok({ written: false }) };
         const warnings = invalidatedBy(stored.data, checked.data, manifest);
@@ -345,40 +406,65 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
       return makeReview({ ...held, choices: all, ...merged });
     },
 
-    // Writes exactly what was reviewed, if the data is still what the review was made from.
-    async applyMerge(review) {
+    // Writes exactly what was reviewed, if the data is still what the review was made from. In the same step: what
+    // `edit` adds to the merged data (as in `change`; null adds nothing), `device` values, `lastSaved` texts, and
+    // `label` kept with the undo. `device` and `lastSaved` are written even when the data stays as it was.
+    async applyMerge(review, { edit, device = {}, lastSaved = [], label } = {}) {
       const held = reviews.get(review);
       if (!held) return refused('unknown-review', 'Look at the changes again.');
       if (held.open) return refused('unresolved-conflicts', 'Choose for every conflict first.');
       if (held.errors) return refused('invalid-result', 'The merged data would not be valid.');
       const checked = textFor(held.data);
       if (!checked.ok) return refused('invalid-result', checked.message);
-      return backend.transact([DATA], read => {
+      const extra = besides(device, lastSaved, checked.data.fileId);
+      if (!extra.ok) return extra;
+      const { values } = extra;
+      return backend.transact([DATA, ...Object.keys(values)], read => {
         const raw = read[DATA];
         if (raw !== held.mark) return { result: refused('changed', 'The data changed since this review. Look again.') };
-        if (held.unchanged) return { result: ok({ written: false }) };
+        let { text } = checked;
+        let { unchanged } = held;
+        const next = edit ? edit(structuredClone(checked.data)) : null;
+        if (next !== null) {
+          const edited = checkEdit(checked.data, next);
+          if (!edited.ok) return { result: edited };
+          text = edited.text;
+          unchanged = held.stored.state === 'ready'
+            && comparable(held.stored.data, manifest) === comparable(edited.data, manifest);
+        }
+        if (unchanged) return { writes: values, result: ok({ written: false }) };
+        const was = held.kind === 'adopt' ? earlier(read, values) : undefined;
         return {
-          writes: { ...writes(raw, checked.text, held.stored), [UNDO]: undoRecord(raw, checked.text, held.kind) },
+          writes: { ...writes(raw, text, held.stored), ...values, [UNDO]: undoRecord(raw, text, held.kind, label, was) },
           result: ok({ written: true }),
         };
       });
     },
 
-    // Puts back what the last apply or replace wrote over, unless the data has changed since.
+    // Puts back what the last apply or replace wrote over, unless the data has changed since. Where there was no data
+    // before, everything the store holds goes.
     async undo() {
-      return backend.transact([DATA, UNDO], read => {
+      let cleared = false;
+      const result = await backend.transact([DATA, UNDO], read => {
         const undo = read[UNDO];
         const refusal = undoRefusal(undo, read[DATA]);
         if (refusal) return { result: refusal };
-        return { writes: { [DATA]: undo.before, [UNDO]: undefined }, result: ok() };
+        cleared = undo.before === undefined;
+        if (cleared) return { clear: true, result: ok() };
+        return { writes: { [DATA]: undo.before, ...undo.was, [UNDO]: undefined }, result: ok() };
       });
+      // The data let go of is not held on to in memory either.
+      if (cleared && result.ok) kept = undefined;
+      return result;
     },
 
     // Whether `undo` would work now, and what it would reverse. Writes nothing.
     async undoInfo() {
       return backend.transact([DATA, UNDO], read => {
         const undo = read[UNDO];
-        const covers = undo && { kind: undo.kind ?? null, at: undo.at ?? null };
+        const covers = undo && {
+          kind: undo.kind ?? null, at: undo.at ?? null, ...(undo.label !== undefined && { label: undo.label }),
+        };
         return { result: { ...(undoRefusal(undo, read[DATA]) ?? ok()), ...covers } };
       });
     },
@@ -426,39 +512,40 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
         warnings: [...copyWarnings(stored.warnings, 'stored'), ...copyWarnings(parsed.warnings, 'incoming')],
         ...structuredClone(lost),
       });
-      replacements.set(review, { mark, next: serialize(incoming), fileId: incoming.fileId });
+      replacements.set(review, { mark, stored, next: serialize(incoming), fileId: incoming.fileId });
       return review;
     },
 
     // Replace is never a merge. `backup` must be the stored text, which the user has been given as a file.
-    // In the same step: `device` values ({key: value}, `undefined` deletes) and `lastSaved` texts
-    // ([{destination, text}], checked as `setLastSaved` checks, against the incoming data) are written. With
-    // `discard: true`, everything the store holds is cleared first and no undo copy is kept.
-    async replace(review, { backup, device = {}, lastSaved = [], discard = false } = {}) {
+    // In the same step: `edit` of the incoming data, `device` values and `lastSaved` texts as in `applyMerge`
+    // (`lastSaved` is checked against the incoming data), and `label` kept with the undo. With `discard: true`,
+    // everything the store holds is cleared first and no undo copy is kept.
+    async replace(review, { backup, edit, device = {}, lastSaved = [], label, discard = false } = {}) {
       const held = replacements.get(review);
       if (!held) return refused('unknown-review', 'Look at what would be replaced again.');
-      const extra = {};
-      for (const [key, value] of Object.entries(device)) {
-        if (!isDeviceKey(key)) return refused('bad-key', 'A device key is a non-empty string.');
-        extra[DEVICE + key] = value;
-      }
-      for (const { destination, text } of lastSaved) {
-        const parsed = parseSaved(text);
-        if (!parsed.ok) return parsed;
-        if (parsed.data.fileId !== held.fileId) {
-          return refused('different-file', 'The data that takes its place is not what that text belongs to.');
-        }
-        extra[savedKey(destination, held.fileId)] = { text, at: new Date(now()).toISOString() };
-      }
+      const extra = besides(device, lastSaved, held.fileId);
+      if (!extra.ok) return extra;
+      const { values } = extra;
       const clear = discard === true;
-      const result = await backend.transact([DATA], read => {
+      const result = await backend.transact([DATA, ...Object.keys(values)], read => {
         const raw = read[DATA];
         if (raw !== held.mark) return { result: refused('changed', 'The data changed since this review. Look again.') };
         if (raw !== undefined && backup !== raw) {
           return { result: refused('backup-required', 'Download a backup of the data as it is now first.') };
         }
-        const undo = !clear && { [UNDO]: undoRecord(raw, held.next, 'replace') };
-        return { clear, writes: { [DATA]: held.next, ...undo, ...extra }, result: ok() };
+        let text = held.next;
+        if (edit) {
+          const incoming = JSON.parse(held.next);
+          const next = edit(structuredClone(incoming));
+          if (next !== null) {
+            const edited = checkEdit(incoming, next);
+            if (!edited.ok) return { result: edited };
+            text = edited.text;
+          }
+        }
+        if (clear) return { clear, writes: { [DATA]: text, ...values }, result: ok() };
+        const undo = undoRecord(raw, text, 'replace', label, earlier(read, values));
+        return { writes: { ...writes(raw, text, held.stored), ...values, [UNDO]: undo }, result: ok() };
       });
       // The data let go of is not held on to in memory either.
       if (clear && result.ok) kept = undefined;
@@ -514,6 +601,15 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
         if (!single && !backupLive.get(collection).has(id)) return refused('deleted-in-backup', 'That record is deleted in the backup.');
         const current = single ? base[collection] : base[collection].find(r => r.id === id);
         const record = structuredClone(saved);
+        // A union group cannot lose an item: what is in hand stays, and the backup's other items join it.
+        for (const group of current ? groupsOf(specOf(manifest, collection)).filter(g => g.union) : []) {
+          const [field] = group.fields;
+          const have = new Set((current[field] ?? []).map(canonical));
+          const more = (saved[field] ?? []).filter(item => !have.has(canonical(item)));
+          if (more.length) record[field] = unionOrder([...(current[field] ?? []), ...more]);
+          else if (current[field] === undefined) delete record[field];
+          else record[field] = structuredClone(current[field]);
+        }
         // By its own times: a record shown only because it is referenced is still deleted.
         const gone = current !== undefined && !single && !selfLive(current, specOf(manifest, collection));
         let bumped = false;
@@ -524,7 +620,7 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
         };
         const groups = groupsOf(specOf(manifest, collection));
         for (const group of groups) {
-          const differs = !current || canonical(groupValues(current, group)) !== canonical(groupValues(saved, group));
+          const differs = !current || canonical(groupValues(current, group)) !== canonical(groupValues(record, group));
           const used = group.name === 'default' || saved[group.time] !== undefined || current?.[group.time] !== undefined;
           if (differs && used) bump(group);
           else if (current?.[group.time] !== undefined) record[group.time] = current[group.time];
@@ -585,12 +681,23 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
       if (!isDeviceKey(key)) throw new TypeError('A device key is a non-empty string.');
       return await backend.get(DEVICE + key) ?? null;
     },
-    async setDevice(key, value) {
+    // With `fileId`, refused when other data is stored.
+    async setDevice(key, value, { fileId } = {}) {
       if (!isDeviceKey(key)) return refused('bad-key', 'A device key is a non-empty string.');
-      // Nothing is put where there is no data, so that a removal is not followed by leftovers from another tab.
-      return backend.transact([DATA, DEVICE + key], read => (value !== undefined && read[DATA] === undefined
-        ? { result: refused('empty', 'There is no data on this device.') }
-        : { writes: { [DEVICE + key]: value }, result: ok() }));
+      return backend.transact([DATA, DEVICE + key], read => putDevice(read[DATA], key, value, fileId)
+        ?? { writes: { [DEVICE + key]: value }, result: ok() });
+    },
+    // Reads and writes one device value in one step: `fn` is synchronous, gets the value or null, and returns the
+    // new one; `undefined` deletes.
+    async updateDevice(key, fn, { fileId } = {}) {
+      if (!isDeviceKey(key)) return refused('bad-key', 'A device key is a non-empty string.');
+      return backend.transact([DATA, DEVICE + key], read => {
+        const other = otherData(read[DATA], fileId);
+        if (other) return other;
+        const value = fn(read[DEVICE + key] ?? null);
+        if (typeof value?.then === 'function') return { result: refused('bad-edit', 'An update cannot be asynchronous.') };
+        return putDevice(read[DATA], key, value, fileId) ?? { writes: { [DEVICE + key]: value }, result: ok() };
+      });
     },
 
     // Removes everything this store holds: data, undo, baselines and device values. `backup` must be the stored

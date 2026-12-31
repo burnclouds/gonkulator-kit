@@ -74,11 +74,11 @@ No app has been checked against rules 11 to 15.
 
 | App | Merge | Gap |
 |---|---|---|
-| Finance Register | Merge and data layer built; Open and Save screens built (3B-1), not tried with real pickers | Undo, Restore, Replace and Remove screens (3B-2, 3B-3) |
+| Finance Register | Merge, data layer, Open, Save, Undo, Restore, Replace and Remove screens built (2026-12-29 and 30); on kit 0.4.0 | Moving to 0.5.0. Real file pickers and real Google untried |
 | Flightlog | Open merges and shows a review | Opening a file replaces the device's options with the file's, and the review does not list that |
 | Awana Directors Tool | Merge screen and Drive merge | Open replaces the loaded data. It asks only when there are unsaved changes, and offers no merge there. Old-master import is similar |
 | Dipstick | **None** | Interim fix done 2026-12-29 (warns and backs up); full merge not built |
-| Kit | Built (`kit/core`, 0.4.0) | Sections 1 to 3 are the requirement |
+| Kit | Built (`kit/core`, 0.5.0) | Sections 1 to 3 are the requirement |
 
 The Awana entry assumes `database/dev/app/` is the current app.
 
