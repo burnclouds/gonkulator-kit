@@ -78,7 +78,7 @@ No app has been checked against rules 11 to 15.
 | Flightlog | Open merges and shows a review | Opening a file replaces the device's options with the file's, and the review does not list that |
 | Awana Directors Tool | Merge screen and Drive merge | Open replaces the loaded data. It asks only when there are unsaved changes, and offers no merge there. Old-master import is similar |
 | Dipstick | **None** | Interim fix done 2026-12-29 (warns and backs up); full merge not built |
-| Kit | Built (`kit/`, 0.6.0) | Sections 1 to 3 are the requirement |
+| Kit | Built (`kit/`, 0.7.0) | Sections 1 to 3 are the requirement |
 
 The Awana entry assumes `database/dev/app/` is the current app.
 

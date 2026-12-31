@@ -1,7 +1,7 @@
 # Gonkulator Kit: framework requirements
 
 **Date:** 2026-12-29
-**Status:** Approved by the owner 2026-12-29, with all five recommendations in section 8. Kit 0.6.0 is built (`kit/`); Finance Register is its first user. Lessons added 2026-12-29.
+**Status:** Approved by the owner 2026-12-29, with all five recommendations in section 8. Kit 0.7.0 is built (`kit/`); Finance Register is its first user. Lessons added 2026-12-29.
 **Reads with:** `sync-and-merge.md` (the merge and data-safety rules, not repeated here) and `../Gonkulator Kit Handoff & Review.md` (module layout and open risks).
 
 ## 1. Purpose

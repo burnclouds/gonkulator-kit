@@ -180,3 +180,7 @@ Preview of an identical file, 20,000 small records, Node 20, memory backend: 1.4
 Taken from Finance Register's version-check work (its commit `5262600`, made while this was being done); see `offline-and-updates.md`. New: `core/update.js`, `ui/updatebox.js`, `offline/sw-template.js`, `offline/sw-stamp.mjs`. `vendor.mjs` now copies three folders flat and `.mjs` too, and refuses two files of one name. Tests ported.
 
 Not tried: the generated worker in a real browser (Finance's original was, in headless Chromium). Not reviewed. Not vendored into any app.
+
+## 2026-12-31: kit 0.7.0 (help screen)
+
+New: `ui/helptext.js`, `ui/helpview.js`, `ui/help-build.mjs`, `docs/help.md`, three test files. `vendor.mjs` unchanged (it copies `ui/` already). Not committed, not reviewed. Finance Register holds hand copies of the three new files beside its 0.5.0 kit; run `vendor.mjs` once this is committed.

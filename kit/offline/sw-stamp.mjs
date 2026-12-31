@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Served with the app but never asked for by the page. An app's `skip` adds to these.
-const NOT_SHIPPED = ['sw.js', 'kit/KIT_HASH', 'kit/KIT_VERSION', 'kit/sw-template.js', 'kit/sw-stamp.mjs'];
+const NOT_SHIPPED = ['sw.js', 'kit/KIT_HASH', 'kit/KIT_VERSION', 'kit/sw-template.js', 'kit/sw-stamp.mjs', 'kit/help-build.mjs'];
 
 const walk = (app, dir = '') => readdirSync(join(app, dir)).flatMap(name => {
   const path = `${dir}${name}`;

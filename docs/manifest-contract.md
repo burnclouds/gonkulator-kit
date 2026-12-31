@@ -1,4 +1,4 @@
-# Manifest and kit core contract (kit 0.6.0)
+# Manifest and kit core contract (kit 0.7.0)
 
 Merge rules are in `sync-and-merge.md`. This file gives the shapes. Modules are in `kit/core/`: `merge.js`, `envelopes.js`, `store.js`, with `records.js` (shared) and `backends.js` (storage). The offline copy and update check are in `offline-and-updates.md`.
 

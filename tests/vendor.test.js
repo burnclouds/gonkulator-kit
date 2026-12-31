@@ -10,8 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FILES = [
-  'KIT_HASH', 'KIT_VERSION', 'backends.js', 'envelopes.js', 'merge.js', 'records.js', 'store.js', 'sw-stamp.mjs',
-  'sw-template.js', 'update.js', 'updatebox.js',
+  'KIT_HASH', 'KIT_VERSION', 'backends.js', 'envelopes.js', 'help-build.mjs', 'helptext.js', 'helpview.js', 'merge.js',
+  'records.js', 'store.js', 'sw-stamp.mjs', 'sw-template.js', 'update.js', 'updatebox.js',
 ];
 
 // The algorithm of the app's `kitHash`.
