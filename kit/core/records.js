@@ -1,7 +1,7 @@
 // What merge, envelopes and store share: canonical text, change times, field groups and the manifest.
 
 // The same as the KIT_VERSION file; a test and tools/vendor.mjs compare them.
-export const KIT_VERSION = '0.5.0';
+export const KIT_VERSION = '0.6.0';
 
 // Marks a text as a saved copy. It belongs to the text, not to the data: `parse` takes it out.
 export const COPY_MARKER = 'copyMarker';

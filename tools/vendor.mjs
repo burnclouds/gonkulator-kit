@@ -8,7 +8,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'));
+// The app's copy is flat, so no two of these folders may hold a file of the same name.
 const CORE = join(ROOT, 'kit', 'core');
+const FOLDERS = ['core', 'ui', 'offline'].map(name => join(ROOT, 'kit', name));
 const HASH = 'KIT_HASH';
 
 const stop = message => {
@@ -45,6 +47,15 @@ const folders = args.filter(arg => arg !== '--force');
 if (folders.length !== 1 || folders[0].startsWith('-')) stop('Use: node tools/vendor.mjs <app/kit folder> [--force]');
 const target = resolve(folders[0]);
 
+const sources = new Map();
+for (const folder of FOLDERS) {
+  for (const name of readdirSync(folder).filter(f => /\.m?js$/.test(f))) {
+    if (sources.has(name)) stop(`The kit holds two files named ${name}. Nothing was copied.`);
+    sources.set(name, join(folder, name));
+  }
+}
+const names = [...sources.keys(), 'KIT_VERSION'];
+
 const version = readFileSync(join(ROOT, 'KIT_VERSION'), 'utf8').trim();
 const { KIT_VERSION } = await import(pathToFileURL(join(CORE, 'records.js')));
 if (KIT_VERSION !== version) stop(`KIT_VERSION says ${version} and records.js says ${KIT_VERSION}. Nothing was copied.`);
@@ -58,10 +69,8 @@ if (held.length && !clean && !force) {
   stop(`${target} was edited by hand: its files do not match ${HASH}. Use --force to overwrite.`);
 }
 
-const sources = readdirSync(CORE).filter(name => name.endsWith('.js'));
-const names = [...sources, 'KIT_VERSION'];
 mkdirSync(target, { recursive: true });
-for (const name of sources) copyFileSync(join(CORE, name), join(target, name));
+for (const [name, from] of sources) copyFileSync(from, join(target, name));
 copyFileSync(join(ROOT, 'KIT_VERSION'), join(target, 'KIT_VERSION'));
 const others = held.map(entry => entry.name).filter(name => name !== HASH && !names.includes(name));
 // An unedited copy holds only what was vendored, so what the kit no longer has goes. Otherwise nothing is deleted.

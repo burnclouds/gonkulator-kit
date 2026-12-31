@@ -3,13 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const FILES = ['KIT_HASH', 'KIT_VERSION', 'backends.js', 'envelopes.js', 'merge.js', 'records.js', 'store.js'];
+const FILES = [
+  'KIT_HASH', 'KIT_VERSION', 'backends.js', 'envelopes.js', 'merge.js', 'records.js', 'store.js', 'sw-stamp.mjs',
+  'sw-template.js', 'update.js', 'updatebox.js',
+];
 
 // The algorithm of the app's `kitHash`.
 function kitHash(folder) {
@@ -85,4 +88,38 @@ test('a module the kit no longer has is removed from an unedited copy', t => {
   writeFileSync(join(target, 'KIT_HASH'), `${kitHash(target)}\n`);
   assert.equal(run().status, 0);
   assert.deepEqual(readdirSync(target).sort(), FILES);
+});
+
+test('two files of one name in the kit are refused, as the copy is flat', t => {
+  const { dir, target, run } = sandbox(t);
+  writeFileSync(join(dir, 'source', 'kit', 'ui', 'update.js'), 'clash');
+  const done = run();
+  assert.equal(done.status, 1);
+  assert.match(done.stderr, /update\.js/);
+  assert.equal(existsSync(target), false);
+});
+
+test('the copied stamp tool works from inside an app, and the copied modules load', async t => {
+  const { dir, run } = sandbox(t);
+  assert.equal(run().status, 0);
+  const app = join(dir, 'app');
+  writeFileSync(join(dir, 'package.json'), '{ "type": "module" }');
+  writeFileSync(join(app, 'index.html'), '<!DOCTYPE html>');
+  const at = name => import(pathToFileURL(join(app, 'kit', name)));
+  const { checkApp, stampApp } = await at('sw-stamp.mjs');
+  await at('update.js');
+  await at('updatebox.js');
+  stampApp({ app, id: 'example-app' });
+  assert.deepEqual(checkApp({ app, id: 'example-app' }), []);
+  // As the adoption steps write it, with a URL for the folder.
+  mkdirSync(join(dir, 'tools'));
+  writeFileSync(join(dir, 'tools', 'sw-version.mjs'), `import { stampApp } from '../app/kit/sw-stamp.mjs';
+console.log(stampApp({ app: new URL('../app/', import.meta.url), id: 'example-app', skip: [] }));
+`);
+  const script = spawnSync(process.execPath, [join(dir, 'tools', 'sw-version.mjs')], { encoding: 'utf8' });
+  assert.equal(script.status, 0, script.stderr);
+  assert.deepEqual(checkApp({ app: pathToFileURL(`${app}/`), id: 'example-app' }), []);
+  const worker = readFileSync(join(app, 'sw.js'), 'utf8');
+  for (const name of ['kit/update.js', 'kit/updatebox.js', 'kit/merge.js']) assert.ok(worker.includes(`"${name}"`), name);
+  for (const name of ['kit/sw-stamp.mjs', 'kit/sw-template.js', 'kit/KIT_HASH']) assert.ok(!worker.includes(`"${name}"`), name);
 });

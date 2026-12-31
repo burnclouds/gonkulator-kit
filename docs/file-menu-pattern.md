@@ -12,6 +12,7 @@ There is no header Open: opening is in the File menu. The line by Quick Save nam
 3. **Quick Save goes to:** Google Drive or this device, shown as a choice with the current one marked. It is a setting and saves nothing by itself.
 4. The app's own tools and sign out.
 5. **Start new**, **Open another** and **Remove data from this device**, set apart, each with confirmation (below).
+6. Last, the version line, as a button that checks for a new version (`offline-and-updates.md`).
 
 ## Leaving a dataset (every app; owner, 2026-12-29)
 Every app needs all three, from Flightlog's "Remove from this device" and its first-run screen. Opening a file normally **merges**; these do not.

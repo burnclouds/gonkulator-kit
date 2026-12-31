@@ -174,3 +174,9 @@ Added, all additive except that undoing back to "no data" now clears the whole s
 Preview of an identical file, 20,000 small records, Node 20, memory backend: 1.4 s (0.4.0 on the same data: 1.45 s); of it merge about 1.0 s, parse 0.05 s; a change 0.12 s. The profile is spread (canonical text about a quarter, `joinRecords`, `groupsOf`, time parsing), with no single cause, so nothing was changed.
 
 `vendor.mjs`'s git branch (commit printed, uncommitted changes refused) is untested: the kit is not under git.
+
+## 2026-12-30: kit 0.6.0 (offline copy and tap-the-version update check)
+
+Taken from Finance Register's version-check work (its commit `5262600`, made while this was being done); see `offline-and-updates.md`. New: `core/update.js`, `ui/updatebox.js`, `offline/sw-template.js`, `offline/sw-stamp.mjs`. `vendor.mjs` now copies three folders flat and `.mjs` too, and refuses two files of one name. Tests ported.
+
+Not tried: the generated worker in a real browser (Finance's original was, in headless Chromium). Not reviewed. Not vendored into any app.

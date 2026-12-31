@@ -1,6 +1,6 @@
-# Manifest and kit core contract (kit 0.5.0)
+# Manifest and kit core contract (kit 0.6.0)
 
-Merge rules are in `sync-and-merge.md`. This file gives the shapes. Modules are in `kit/core/`: `merge.js`, `envelopes.js`, `store.js`, with `records.js` (shared) and `backends.js` (storage).
+Merge rules are in `sync-and-merge.md`. This file gives the shapes. Modules are in `kit/core/`: `merge.js`, `envelopes.js`, `store.js`, with `records.js` (shared) and `backends.js` (storage). The offline copy and update check are in `offline-and-updates.md`.
 
 ## Data file
 
@@ -194,6 +194,6 @@ A mark vouches for the fields of the group in `covers` (`'main'` is the default 
 
 `preUpgrade` and `beforeRepair` have no method that reads them back yet.
 
-`tools/vendor.mjs <app/kit folder> [--force]` copies `kit/core/*.js` and `KIT_VERSION` into an app and writes `KIT_HASH`. It refuses when `KIT_VERSION` and `records.js` differ, when the target's files do not match its `KIT_HASH` (unless `--force`, which overwrites the kit's files and deletes nothing), and, if the kit is a git repository, when it has uncommitted changes.
+`tools/vendor.mjs <app/kit folder> [--force]` copies the `.js` and `.mjs` files of `kit/core`, `kit/ui` and `kit/offline`, and `KIT_VERSION`, flat into one folder of an app and writes `KIT_HASH`. It refuses two files of one name. It refuses when `KIT_VERSION` and `records.js` differ, when the target's files do not match its `KIT_HASH` (unless `--force`, which overwrites the kit's files and deletes nothing), and, if the kit is a git repository, when it has uncommitted changes.
 
 Stored keys: `data`, `undo`, `preUpgrade`, `beforeRepair` (stored text that lacked a collection, kept when first written over), `lastSaved:…`, `calculatorState`, `device:…`. The `undo` value is `{ before, after, kind, at, label?, was? }`; `was` holds earlier device and `lastSaved` values, `before` is absent where there was no data. `memoryBackend` keeps fake handles (objects with methods) in `device:` values and `undo` by reference; anything else is cloned as IndexedDB would. Database: `gonkulator:<app>:<folder>`.

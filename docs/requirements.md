@@ -1,7 +1,7 @@
 # Gonkulator Kit: framework requirements
 
 **Date:** 2026-12-29
-**Status:** Approved by the owner 2026-12-29, with all five recommendations in section 8. Kit core 0.4.0 is built (`kit/core`); Finance Register is its first user. Lessons added 2026-12-29.
+**Status:** Approved by the owner 2026-12-29, with all five recommendations in section 8. Kit 0.6.0 is built (`kit/`); Finance Register is its first user. Lessons added 2026-12-29.
 **Reads with:** `sync-and-merge.md` (the merge and data-safety rules, not repeated here) and `../Gonkulator Kit Handoff & Review.md` (module layout and open risks).
 
 ## 1. Purpose
@@ -61,7 +61,7 @@ A module joins the kit when a second app needs it. Until then it stays in the ap
 
 ### Platform and safety
 - **P1** Plain HTML, CSS and ES modules, relative paths, served by any static host.
-- **P2** Works offline. An update waits for **Update ready** and never loses typed work.
+- **P2** Works offline. An update waits for **Update ready** and never loses typed work. Tapping the version line checks for one (`offline-and-updates.md`).
 - **P3** Text from the user or a file reaches the page only as text, never as markup. Strict content security policy, no outside requests except chosen sync.
 - **P4** Storage, cache and channel names are per app and folder; an app removes only its own.
 - **P5** No real data in the code, tests, samples or repository. A names check runs before every push.
