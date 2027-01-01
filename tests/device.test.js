@@ -160,7 +160,7 @@ test('undo information names what it covers, and says when it no longer can', as
   assert.equal((await store.undoInfo()).code, 'nothing-to-undo');
   await store.applyMerge(await store.previewMerge(json(extra())));
   const before = json(backend.dump());
-  assert.deepEqual(await store.undoInfo(), { ok: true, kind: 'merge', at: NOW });
+  assert.deepEqual({ ...(await store.undoInfo()), id: undefined }, { ok: true, kind: 'merge', at: NOW, id: undefined });
   assert.equal(json(backend.dump()), before);
   await store.change(add('after'));
   const stale = await store.undoInfo();
@@ -183,7 +183,7 @@ test('undo information names what it covers, and says when it no longer can', as
 test('an undo kept by an older kit has no kind and still works', async () => {
   const [was, is] = [serialize(data()), serialize(start())];
   const store = openStore({ manifest, backend: memoryBackend({ data: is, undo: { before: was, after: is } }) });
-  assert.deepEqual(await store.undoInfo(), { ok: true, kind: null, at: null });
+  assert.deepEqual(await store.undoInfo(), { ok: true, kind: null, at: null, id: null });
   assert.equal((await store.undo()).ok, true);
 });
 

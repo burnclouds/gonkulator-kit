@@ -39,7 +39,9 @@ test('applyMerge writes the edit, device values, baseline and label in one step'
   assert.deepEqual(await ids(store), ['i1', 'i2', 'i3']);
   assert.deepEqual(await store.getDevice('list'), { n: 1 });
   assert.equal((await store.getLastSaved('file:a', 'file-1')).text, second());
-  assert.deepEqual(await store.undoInfo(), { ok: true, kind: 'merge', at: NOW, label: 'Opened x' });
+  const shown = await store.undoInfo();
+  assert.equal(typeof shown.id, 'string');
+  assert.deepEqual({ ...shown, id: undefined }, { ok: true, kind: 'merge', at: NOW, label: 'Opened x', id: undefined });
   assert.equal((await store.undo()).ok, true);
   assert.deepEqual(await ids(store), ['i1']);
   // Undo of a merge leaves what was written beside it.
@@ -262,6 +264,6 @@ test('an upgrade run twice from one text gives identical data', () => {
 });
 
 test('the version constant and the version file agree', () => {
-  assert.equal(KIT_VERSION, '0.8.0');
+  assert.equal(KIT_VERSION, '0.9.0');
   assert.equal(readFileSync(new URL('../KIT_VERSION', import.meta.url), 'utf8').trim(), KIT_VERSION);
 });

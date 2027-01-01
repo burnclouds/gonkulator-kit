@@ -13,6 +13,7 @@ export { memoryBackend, indexedDBBackend, databaseName } from './backends.js';
 
 const DATA = 'data';
 const UNDO = 'undo';
+const SAVED = 'stepEndedBySave';
 const PRE_UPGRADE = 'preUpgrade';
 const BEFORE_REPAIR = 'beforeRepair';
 const CALCULATOR = 'calculatorState';
@@ -236,14 +237,16 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
   // The one-level undo: what was there, what was written, by what, the caller's name for it, and `was`: the earlier
   // device values and baselines to put back with it.
   const undoRecord = (before, after, kind, label, was) => ({
-    before, after, kind, at: new Date(now()).toISOString(), ...(label !== undefined && { label }), ...(was && { was }),
+    before, after, kind, id: crypto.randomUUID(), at: new Date(now()).toISOString(), ...(label !== undefined && { label }), ...(was && { was }),
   });
   // The values that `writes` is about to replace, `undefined` where there is none.
   const earlier = (read, values) => Object.fromEntries(Object.keys(values).map(key => [key, read[key]]));
   // Why there is nothing that can be undone, or null.
-  const undoRefusal = (undo, data) => {
+  const undoRefusal = (undo, data, saved) => {
+    if (!undo && saved) return refused('saved', 'Saved; this change can no longer be undone.');
     if (!undo) return refused('nothing-to-undo', 'There is nothing to undo.');
-    if (data !== undo.after) return refused('changed', 'The data has changed since, so it was not undone.');
+    if (typeof undo.after !== 'string' || (undo.kind === 'change' && typeof undo.before !== 'string')
+      || data !== undo.after) return refused('changed', 'The data has changed since, so it was not undone.');
     return null;
   };
 
@@ -350,7 +353,7 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
 
     // `edit` is synchronous, gets a copy of the data as stored now, and returns the new data or null. With `saved`,
     // the parsed data last saved, the edit may also take changes back to what it holds.
-    async change(edit, { saved } = {}) {
+    async change(edit, { saved, undo } = {}) {
       let keep;
       const result = await backend.transact([DATA], read => {
         const raw = read[DATA];
@@ -370,7 +373,12 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
         if (sameContents(stored.data, checked.data, manifest)) return { result: ok({ written: false }) };
         const warnings = invalidatedBy(stored.data, checked.data, manifest);
         keep = { raw: checked.text, data: checked.data };
-        return { writes: writes(raw, checked.text, stored), result: ok({ written: true, warnings }) };
+        const values = writes(raw, checked.text, stored);
+        if (undo) {
+          values[UNDO] = undoRecord(raw, checked.text, 'change', undo.label);
+          values[SAVED] = undefined;
+        }
+        return { writes: values, result: ok({ written: true, warnings }) };
       });
       // Only once the write has finished.
       if (keep) kept = keep;
@@ -419,7 +427,7 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
       const extra = besides(device, lastSaved, checked.data.fileId);
       if (!extra.ok) return extra;
       const { values } = extra;
-      return backend.transact([DATA, ...Object.keys(values)], read => {
+      return backend.transact([DATA, UNDO, ...Object.keys(values)], read => {
         const raw = read[DATA];
         if (raw !== held.mark) return { result: refused('changed', 'The data changed since this review. Look again.') };
         let { text } = checked;
@@ -432,40 +440,47 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
           unchanged = held.stored.state === 'ready'
             && comparable(held.stored.data, manifest) === comparable(edited.data, manifest);
         }
-        if (unchanged) return { writes: values, result: ok({ written: false }) };
+        if (unchanged) {
+          if (lastSaved.length && read[UNDO]?.kind === 'change') {
+            values[UNDO] = undefined;
+            values[SAVED] = true;
+          }
+          return { writes: values, result: ok({ written: false }) };
+        }
         const was = held.kind === 'adopt' ? earlier(read, values) : undefined;
         return {
-          writes: { ...writes(raw, text, held.stored), ...values, [UNDO]: undoRecord(raw, text, held.kind, label, was) },
+          writes: { ...writes(raw, text, held.stored), ...values, [SAVED]: undefined, [UNDO]: undoRecord(raw, text, held.kind, label, was) },
           result: ok({ written: true }),
         };
       });
     },
 
-    // Puts back what the last apply or replace wrote over, unless the data has changed since. Where there was no data
+    // Puts back what the last recorded operation wrote over, unless the data has changed since. Where there was no data
     // before, everything the store holds goes.
-    async undo() {
-      let cleared = false;
-      const result = await backend.transact([DATA, UNDO], read => {
+    async undo(expected) {
+      const result = await backend.transact([DATA, UNDO, SAVED], read => {
         const undo = read[UNDO];
-        const refusal = undoRefusal(undo, read[DATA]);
+        const refusal = undoRefusal(undo, read[DATA], read[SAVED]);
         if (refusal) return { result: refusal };
-        cleared = undo.before === undefined;
-        if (cleared) return { clear: true, result: ok() };
+        if (expected !== undefined && expected !== (undo.id ?? undo.at)) {
+          return { result: refused('moved', 'The data changed since you were asked, so nothing was undone.') };
+        }
+        if (undo.before === undefined) return { clear: true, result: ok() };
         return { writes: { [DATA]: undo.before, ...undo.was, [UNDO]: undefined }, result: ok() };
       });
       // The data let go of is not held on to in memory either.
-      if (cleared && result.ok) kept = undefined;
+      if (result.ok) kept = undefined;
       return result;
     },
 
     // Whether `undo` would work now, and what it would reverse. Writes nothing.
     async undoInfo() {
-      return backend.transact([DATA, UNDO], read => {
+      return backend.transact([DATA, UNDO, SAVED], read => {
         const undo = read[UNDO];
         const covers = undo && {
-          kind: undo.kind ?? null, at: undo.at ?? null, ...(undo.label !== undefined && { label: undo.label }),
+          kind: undo.kind ?? null, at: undo.at ?? null, id: undo.id ?? null, ...(undo.label !== undefined && { label: undo.label }),
         };
-        return { result: { ...(undoRefusal(undo, read[DATA]) ?? ok()), ...covers } };
+        return { result: { ...(undoRefusal(undo, read[DATA], read[SAVED]) ?? ok()), ...covers } };
       });
     },
 
@@ -545,7 +560,7 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
         }
         if (clear) return { clear, writes: { [DATA]: text, ...values }, result: ok() };
         const undo = undoRecord(raw, text, 'replace', label, earlier(read, values));
-        return { writes: { ...writes(raw, text, held.stored), ...values, [UNDO]: undo }, result: ok() };
+        return { writes: { ...writes(raw, text, held.stored), ...values, [SAVED]: undefined, [UNDO]: undo }, result: ok() };
       });
       // The data let go of is not held on to in memory either.
       if (clear && result.ok) kept = undefined;
@@ -662,13 +677,18 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
       if (!parsed.ok) return parsed;
       const key = savedKey(destination, parsed.data.fileId);
       // Only beside the data it is a text of: a late save must not put file text back after a removal.
-      return backend.transact([DATA, key], read => {
+      return backend.transact([DATA, key, UNDO], read => {
         const raw = read[DATA];
         if (raw === undefined) return { result: refused('empty', 'There is no data on this device.') };
         if (fileIdOf(raw) !== parsed.data.fileId) {
           return { result: refused('different-file', 'The data on this device is not what that text belongs to.') };
         }
-        return { writes: { [key]: { text, at: new Date(now()).toISOString() } }, result: ok() };
+        const values = { [key]: { text, at: new Date(now()).toISOString() } };
+        if (read[UNDO]?.kind === 'change') {
+          values[UNDO] = undefined;
+          values[SAVED] = true;
+        }
+        return { writes: values, result: ok() };
       });
     },
     async getLastSaved(destination, fileId) {
