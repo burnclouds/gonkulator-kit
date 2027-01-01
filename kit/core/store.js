@@ -229,7 +229,7 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
   // Data from an older version is kept as it was when first written over.
   const writes = (raw, text, stored) => ({
     [DATA]: text,
-    ...(stored.upgradedFrom && { [PRE_UPGRADE]: raw }),
+    ...(stored.upgradedFrom && { [PRE_UPGRADE]: { text: raw, version: stored.upgradedFrom, at: new Date(now()).toISOString() } }),
     // Text that was short of something is kept as it was too.
     ...(stored.warnings?.length && { [BEFORE_REPAIR]: raw }),
   });
@@ -324,6 +324,25 @@ export function openStore({ manifest, backend = indexedDBBackend({ app: manifest
   }
 
   return {
+    async getBackup() {
+      const backup = await backend.get(PRE_UPGRADE);
+      // Earlier kits kept only the original text.
+      if (typeof backup === 'string') {
+        let version = null;
+        try {
+          version = JSON.parse(backup)?.schemaVersion ?? null;
+        } catch {
+          // The original can still be downloaded.
+        }
+        return { text: backup, version, at: null };
+      }
+      return backup ?? null;
+    },
+
+    async clearBackup() {
+      return backend.transact([], () => ({ writes: { [PRE_UPGRADE]: undefined }, result: ok() }));
+    },
+
     async load() {
       const raw = await backend.get(DATA);
       if (isKept(raw)) return keptState(JSON.parse(raw));

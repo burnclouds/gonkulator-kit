@@ -268,7 +268,35 @@ test('writing over older-version data keeps the original', async () => {
   await store.load();
   assert.equal(backend.dump().data, raw);
   await store.change(edit('i1', { name: 'x' }));
-  assert.equal(backend.dump().preUpgrade, raw);
+  const backup = { text: raw, version: 1, at: new Date(NOW).toISOString() };
+  assert.deepEqual(await store.getBackup(), backup);
+  assert.equal(JSON.parse(backend.dump().data).schemaVersion, 2);
+  await store.change(edit('i1', { name: 'y' }));
+  assert.deepEqual(await store.getBackup(), backup);
+  await store.clearBackup();
+  assert.equal(await store.getBackup(), null);
+});
+
+test('a failed upgrade write leaves both keys untouched and deletion clears the retry backup', async () => {
+  const raw = json(start());
+  const backend = memoryBackend({ data: raw });
+  const v2 = { ...manifest, schemaVersion: 2, upgrades: { 1: d => d } };
+  const store = openStore({ manifest: v2, backend, now: () => NOW });
+  assert.equal(await store.getBackup(), null);
+  backend.failWrites = true;
+  await assert.rejects(store.change(edit('i1', { name: 'x' })), /write failed/);
+  assert.deepEqual(backend.dump(), { data: raw });
+  backend.failWrites = false;
+  await store.change(edit('i1', { name: 'x' }));
+  assert.equal((await store.getBackup()).text, raw);
+  await store.deleteDatabase({ backup: backend.dump().data });
+  assert.equal(await store.getBackup(), null);
+});
+
+test('editing current data creates no upgrade backup', async () => {
+  const { store } = await setup();
+  await store.change(edit('i1', { name: 'x' }));
+  assert.equal(await store.getBackup(), null);
 });
 
 test('database names are per app and folder', () => {

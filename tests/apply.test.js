@@ -161,7 +161,7 @@ test('replace keeps the old-version and short text when it keeps an undo', async
   const store = openStore({ manifest: v2, backend, now: () => NOW });
   const review = await store.previewReplace(second());
   assert.equal((await store.replace(review, { backup: json(short) })).ok, true);
-  assert.equal(backend.dump().preUpgrade, json(short));
+  assert.equal(backend.dump().preUpgrade.text, json(short));
   assert.equal(backend.dump().beforeRepair, json(short));
 });
 
@@ -264,6 +264,6 @@ test('an upgrade run twice from one text gives identical data', () => {
 });
 
 test('the version constant and the version file agree', () => {
-  assert.equal(KIT_VERSION, '0.9.0');
+  assert.equal(KIT_VERSION, '0.10.0');
   assert.equal(readFileSync(new URL('../KIT_VERSION', import.meta.url), 'utf8').trim(), KIT_VERSION);
 });

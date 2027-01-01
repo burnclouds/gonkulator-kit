@@ -180,7 +180,8 @@ test('loading first does not lose the copy of old or short data', async () => {
     await store.load();
     await store.load();
     await store.change(add('mine'));
-    assert.equal(backend.dump()[key], raw);
+    const value = backend.dump()[key];
+    assert.equal(key === "preUpgrade" ? value.text : value, raw);
   }
 });
 
