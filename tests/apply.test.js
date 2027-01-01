@@ -262,6 +262,6 @@ test('an upgrade run twice from one text gives identical data', () => {
 });
 
 test('the version constant and the version file agree', () => {
-  assert.equal(KIT_VERSION, '0.7.0');
+  assert.equal(KIT_VERSION, '0.8.0');
   assert.equal(readFileSync(new URL('../KIT_VERSION', import.meta.url), 'utf8').trim(), KIT_VERSION);
 });
